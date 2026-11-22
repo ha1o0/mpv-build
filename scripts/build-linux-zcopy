@@ -20,6 +20,8 @@ export LD_LIBRARY_PATH="$BUILD_ROOT/build_libs/lib${LD_LIBRARY_PATH:+:$LD_LIBRAR
 mkdir -p build-linux-validation/ffmpeg-source/libavformat
 git -C ffmpeg show HEAD:libavformat/mov.c > build-linux-validation/ffmpeg-source/libavformat/mov.c
 git -C ffmpeg show HEAD:libavformat/isom.h > build-linux-validation/ffmpeg-source/libavformat/isom.h
+git -C ffmpeg show HEAD:libavformat/mpegts.c > build-linux-validation/ffmpeg-source/libavformat/mpegts.c
+python3 tests/test_mpegts_wrapped_webp.py --ffmpeg-source build-linux-validation/ffmpeg-source
 python3 mpv/test/lavf_mp4_read.py --ffmpeg-source build-linux-validation/ffmpeg-source --recipe "$BUILD_ROOT" --build-dir build-linux-validation
 python3 tests/test_curl_network_policy.py --mpv-source mpv --curl-prefix build_libs --work-dir build-linux-validation
 python3 scripts/linux_build.py patch

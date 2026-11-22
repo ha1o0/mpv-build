@@ -8,7 +8,8 @@
   },
   "patches": {
     "ffmpeg": [
-      "packages/ffmpeg-0001-mov-bounded-interleave.patch"
+      "packages/ffmpeg-0001-mov-bounded-interleave.patch",
+      "packages/ffmpeg-0002-mpegts-wrapped-webp.patch"
     ],
     "mpv": [
       "packages/mpv-0001-curl-honor-explicit-proxy-routing.patch",

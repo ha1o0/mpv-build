@@ -67,8 +67,12 @@ class LinuxBuildTests(unittest.TestCase):
     def test_specialized_configuration_selects_shared_core_and_keeps_legacy_codecs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            build.configure(root, 'zcopy')
-            self.assertEqual((root / 'config/branch-mpv').read_text().strip(), '@zcopy')
+            pins = build.configuration()
+            build.configure(root, pins['mpv_ref'])
+            for component in ('mpv', 'libplacebo', 'libass'):
+                value = (root / ('config/branch-' + component)).read_text().strip()
+                self.assertRegex(value, r'^@[0-9a-f]{40}$')
+                self.assertEqual(value, '@' + pins[component + '_ref'])
             self.assertEqual((root / 'config/branch-ffmpeg').read_text().strip(),
                              '@f1126f23380c805b4b8fd69351d189aeac8b892b')
             flags = (root / 'ffmpeg_options').read_text()
@@ -134,6 +138,38 @@ class LinuxBuildTests(unittest.TestCase):
                         self.assertEqual((root / 'options.c').read_bytes(), b'const int policy = 2;\n')
                         build.apply_series(root, 'mpv')
                         self.assertEqual((root / 'options.c').read_bytes(), b'const int policy = 2;\n')
+
+    def test_render_abi_and_separate_bundle_hashes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            header = root / 'mpv/include/mpv/render.h'
+            header.parent.mkdir(parents=True)
+            for values in [(22, 23, 21), (21, 22, 230), (21, 22, 23)]:
+                header.write_text('\n'.join(f'MPV_RENDER_PARAM_{name} = {value},'
+                    for name, value in zip(('D3D11_INIT_PARAMS', 'D3D11_FBO', 'BACKEND'), values)))
+                if values[-1] != 23:
+                    with self.assertRaises(ValueError):
+                        build.render_header_sha(root)
+            digest = build.render_header_sha(root)
+            package = root / 'out'
+            (package / 'lib').mkdir(parents=True)
+            (package / 'lib/libmpv.so.2').write_bytes(b'packed')
+            (root / 'mpv/build').mkdir()
+            (root / 'mpv/build/libmpv.so').write_bytes(b'original')
+            (root / 'build_libs/share/licenses/curl').mkdir(parents=True)
+            (root / 'build-linux-validation').mkdir()
+            shutil.copy2(ROOT / 'linux-build.json', root)
+            (root / 'build-linux-validation/features.json').write_text(json.dumps({
+                'render_backend_abi': 23, 'render_header_sha256': digest,
+                'libmpv_sha256': hashlib.sha256(b'original').hexdigest()}))
+            build.provenance(root, package)
+            records = (package / 'manifest.txt').read_text().splitlines()
+            for kind, data in [('validated', b'original'), ('packaged', b'packed')]:
+                self.assertIn(kind + '_libmpv_sha256=' + hashlib.sha256(data).hexdigest(), records)
+            self.assertEqual((package / 'include/mpv/render.h').read_bytes(), header.read_bytes())
+            header.write_text(header.read_text() + '\n')
+            with self.assertRaisesRegex(ValueError, 'header changed'):
+                build.provenance(root, package)
 
     def test_stale_validation_cannot_be_attached_to_a_different_library(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -1,8 +1,8 @@
 """Apply the recipe patches to a copy and test their actual C policy functions.
 
 Needs Python 3.8+, CMake, a C11 compiler and libcurl development files. Pass the
-macOS curl install as --curl-prefix to test the shipped library. Does not build
-mpv or modify its checkout. Applies the macOS patches in their build order.
+Linux curl install as --curl-prefix to test the shipped library. Does not build
+mpv or modify its checkout. Applies the Linux patches in their build order.
 """
 import argparse
 import collections
@@ -125,9 +125,9 @@ def main():
     functions = ""
     for name in ["cancel_retry", "retry_request", "process_retries", "run_cmd",
                  "is_http_success", "ring_write", "write_callback", "xferinfo_callback",
-                 "parse_content_range_total", "header_value", "finalize_probe",
-                 "probe_http", "probe_ftp", "header_callback",
-                 "is_recoverable_error", "start_request", "on_done"]:
+                 "header_value", "parse_content_range", "finalize_probe", "check_http_reply",
+                 "on_http_header", "probe_ftp", "header_callback",
+                 "is_recoverable_error", "check_setopt", "request_failed", "start_request", "on_done"]:
         body = definition(source, rf"(?m)^static [\w *]+\b{name}\([^;]*?\)\n\{{")
         if name == "start_request":
             body = body.replace("start_request(", "start_request_native(", 1)
@@ -135,7 +135,7 @@ def main():
     (scratch / "policy_functions.inc").write_text(functions, encoding="utf8")
     # Check the production wiring omitted by the tiny harness probe/dispatcher.
     assert "p->last_activity = mp_time_sec();" in definition(source, r"(?m)^static size_t header_callback\(")
-    assert "if (p->probed) {\n        p->stream_ok = true;\n        return;" in source
+    assert "check_http_reply(p, resp, range_start, range_total);" in source
     assert "MPMIN(connect_timeout, p->net_opts->timeout)" in source
     assert "cancel_retry(c->p);" in source
     proxy_policy = definition(source, r"if \(p->net_opts->http_proxy\) \{")
@@ -145,6 +145,7 @@ def main():
 #include <curl/curl.h>
 struct network_opts { const char *http_proxy; };
 struct priv { struct network_opts *net_opts; };
+#define SETOPT(opt, val) curl_easy_setopt(c, opt, val)
 static void configure_proxy(CURL *c, struct priv *p)
 {
 """ + proxy_policy + """
@@ -235,8 +236,9 @@ endif()
                     self.send_header("Content-Range", f"bytes {start}-{size-1}/{size}")
                 self.send_header("Content-Length", str(size - start))
                 self.end_headers()
-                if mode in ["stall", "cancel"]:
-                    self.wfile.write(b"a" * 32)
+                if mode in ["stall", "progress", "cancel"]:
+                    if mode != "stall":
+                        self.wfile.write(b"a" * 32)
                     self.wfile.flush()
                     time.sleep(5)
                 elif mode in ["recover", "streamed"] and attempt == 1:
@@ -260,7 +262,7 @@ endif()
     thread.start()
     results = {}
     try:
-        for mode in ["recover", "streamed", "stall", "headers", "pause", "cancel",
+        for mode in ["recover", "streamed", "progress", "stall", "headers", "pause", "cancel",
                      "reject", "forbidden", "redirect"]:
             url = f"http://127.0.0.1:{server.server_port}/{mode}"
             result = json.loads(run([str(binary), url, mode]))
@@ -272,6 +274,10 @@ endif()
             elif mode == "streamed":
                 assert result["bytes"] == 128 and not result["error"], result
                 assert result["ranges"] == ["bytes=0-", None], result
+            elif mode == "progress":
+                # 0.42 resets consecutive retries once a request delivered data.
+                assert not result["error"] and result["bytes"] == 96, result
+                assert result["ranges"] == ["bytes=0-", "bytes=32-", "bytes=64-"], result
             elif mode in ["stall", "headers"]:
                 assert result["error"] and result["attempts"] == 2 and result["elapsed"] < 9, result
             elif mode == "pause":

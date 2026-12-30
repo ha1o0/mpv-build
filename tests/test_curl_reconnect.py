@@ -12,6 +12,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from test_curl_network_policy import definition, patch_source
@@ -51,7 +52,7 @@ def main():
     parser_source += definition(source, r"(?m)^struct curl_open_args \{", True)
     functions = ""
     for name in ("cancel_retry", "retry_request", "process_retries",
-                 "is_recoverable_error", "start_request", "on_done"):
+                 "is_recoverable_error", "check_setopt", "request_failed", "start_request", "on_done"):
         functions += definition(source, rf"(?m)^static [\w *]+\b{name}\([^;]*?\)\n\{{")
     curl_open = definition(source, r"(?m)^static int curl_open\(")
     transfer = definition(curl_open, r"if \(args->special_arg\) \{")
@@ -64,7 +65,7 @@ def main():
     assert transport.index("if (!enabled)") < transport.index("read_lavf_reconnect(")
     assert transport.index("*cookie_out = c;") < transport.index("if (oa.reconnect.set)")
     assert "if (cs->proto == MP_CURL_PROTO_HTTP)" in transport
-    assert "p->request_has_response = true;" in definition(source, r"(?m)^static void probe_http\(")
+    assert "p->request_has_response = true;" in definition(source, r"(?m)^static void on_http_header\(")
     code = shims + r'''
 #include <errno.h>
 #include <limits.h>
@@ -243,12 +244,15 @@ int main(void)
     on_done(&f.p, CURLE_COULDNT_CONNECT); on_done(&f.p, CURLE_COULDNT_CONNECT);
     cancel_retry(&f.p); now = 999; process_retries(&f.ctx);
     assert(!f.ctx.retries && starts == 1); finish(&f);
-    // Received data opens a fresh FFmpeg retry budget; the old curl branch stays unchanged.
+    // mpv 0.42 resets consecutive failures after progress for both retry policies.
     init(&f); inherit(&f, "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5"); body(&f);
     f.p.retry_count = 5; f.p.request_received = 188;
     on_done(&f.p, CURLE_PARTIAL_FILE);
     assert(starts == 1 && f.p.retry_count == 1 && f.p.request_start == 0); finish(&f);
     init(&f); body(&f); f.p.retry_count = 5; f.p.request_received = 188;
+    on_done(&f.p, CURLE_PARTIAL_FILE);
+    assert(f.p.retry_queued && f.p.retry_at == 1 && f.p.retry_count == 1); finish(&f);
+    init(&f); body(&f); f.p.retry_count = 5;
     no_retry(&f, CURLE_PARTIAL_FILE); assert(f.p.retry_count == 5); finish(&f);
     CURLcode forbidden[] = {CURLE_HTTP_RETURNED_ERROR, CURLE_WRITE_ERROR,
                            CURLE_PEER_FAILED_VERIFICATION, CURLE_SSL_CACERT_BADFILE};
@@ -278,6 +282,8 @@ int main(void)
     for options in (['--static', '--cflags', '--libs', 'libavutil'],
                     ['--cflags', '--libs', 'libcurl']):
         flags += shlex.split(subprocess.check_output(['pkg-config'] + options, env=env, text=True))
+    if sys.platform == 'darwin':
+        flags += ['-framework', 'SystemConfiguration', '-framework', 'Security', '-framework', 'CoreFoundation']
     run([args.cc, "-std=c11", "-O0", "-g", str(test),
          "-Wl,-rpath," + str(prefix / "lib"), *flags, "-o", str(binary)])
     print(run([str(binary)]), end="")

@@ -11,7 +11,7 @@ retry queue. Keep normal EOF and HTTP status errors non-retryable.
 
 ---
 diff --git a/stream/stream_curl.c b/stream/stream_curl.c
-index 4371716..1d297fb 100644
+index 3a7e031c2a..65b69507ab 100644
 --- a/stream/stream_curl.c
 +++ b/stream/stream_curl.c
 @@ -16,6 +16,7 @@
@@ -19,10 +19,10 @@ index 4371716..1d297fb 100644
  
  #include <inttypes.h>
 +#include <limits.h>
+ #include <math.h>
  #include <stdatomic.h>
  #include <stdio.h>
- #include <string.h>
-@@ -67,12 +68,61 @@ static const struct curl_scheme curl_schemes[] = {
+@@ -70,12 +71,61 @@ static const struct curl_scheme curl_schemes[] = {
      {bstr0_lit("ftps"), MP_CURL_PROTO_FTP},
  };
  
@@ -84,7 +84,7 @@ index 4371716..1d297fb 100644
  };
  
  struct curl_opts {
-@@ -196,6 +246,12 @@ struct priv {
+@@ -206,6 +256,12 @@ struct priv {
      double retry_at;
      struct priv *retry_next;
      bool retry_queued;
@@ -97,7 +97,7 @@ index 4371716..1d297fb 100644
  
      // Probe state. Set on the curl thread read by curl_open after.
      bool probed;
-@@ -248,19 +304,29 @@ static void cancel_retry(struct priv *p)
+@@ -258,19 +314,29 @@ static void cancel_retry(struct priv *p)
      p->retry_queued = false;
  }
  
@@ -131,23 +131,23 @@ index 4371716..1d297fb 100644
  }
  
  static int process_retries(struct curl_ctx *ctx)
-@@ -568,6 +634,7 @@ static void probe_http(struct priv *p, struct bstr line)
+@@ -662,6 +728,7 @@ static void on_http_header(struct priv *p, struct bstr line)
      if (resp < 200 || (resp >= 300 && resp < 400))
          return;
  
 +    p->request_has_response = true;
-     if (!is_http_success(resp)) {
-         MP_ERR(p, "HTTP error %ld\n", resp);
-         goto done;
-@@ -739,6 +806,7 @@ static void start_request(struct priv *p)
+     int64_t range_start, range_end, range_total;
+     parse_content_range(p->curl, &range_start, &range_end, &range_total);
+     p->reply_end = resp == 206 ? range_end : -1;
+@@ -883,6 +950,7 @@ static void start_request(struct priv *p)
      }
  
      p->request_received = 0;
 +    p->request_has_response = false;
      p->read_timed_out = false;
      p->last_activity = mp_time_sec();
-     p->active = true;
-@@ -765,17 +833,37 @@ static void on_done(struct priv *p, CURLcode code)
+     p->reply_end = -1;
+@@ -916,17 +984,37 @@ static void on_done(struct priv *p, CURLcode code)
      if (!aborted && p->read_timed_out && code == CURLE_ABORTED_BY_CALLBACK)
          code = CURLE_OPERATION_TIMEDOUT;
  
@@ -160,6 +160,7 @@ index 4371716..1d297fb 100644
                            p->scheme->proto == MP_CURL_PROTO_HTTP;
 -    bool recoverable = !aborted && (p->seekable || streamed_retry) &&
 -                       is_recoverable_error(code) &&
+-                       p->retry_count < p->opts->max_retries;
 +    bool retry_allowed = p->seekable || streamed_retry;
 +    bool recoverable_error = is_recoverable_error(code);
 +    if (p->lavf_reconnect_set) {
@@ -176,10 +177,10 @@ index 4371716..1d297fb 100644
 +        recoverable_error |= code == CURLE_COULDNT_RESOLVE_PROXY ||
 +                             code == CURLE_SSL_CONNECT_ERROR;
 +    }
-+    bool recoverable = !aborted && retry_allowed && recoverable_error &&
-                        p->retry_count < p->opts->max_retries;
  
      if (!p->probed) {
++        bool recoverable = !aborted && retry_allowed && recoverable_error &&
++                           p->retry_count < p->opts->max_retries;
          if (recoverable) {
              p->retry_count++;
 -            retry_request(p);
@@ -189,7 +190,16 @@ index 4371716..1d297fb 100644
          }
          // Connection died before any headers arrived.
          if (code != CURLE_OK && !aborted)
-@@ -822,8 +910,8 @@ static void on_done(struct priv *p, CURLcode code)
+@@ -991,6 +1079,8 @@ static void on_done(struct priv *p, CURLcode code)
+ 
+     // Try to recover if the stream is seekable (or streamed retries are
+     // enabled) and the failure looks recoverable.
++    bool recoverable = !aborted && retry_allowed && recoverable_error &&
++                       p->retry_count < p->opts->max_retries;
+     if (recoverable) {
+         p->retry_count++;
+         // Match FFmpeg's reconnect_streamed behavior: an unseekable live
+@@ -999,8 +1089,8 @@ static void on_done(struct priv *p, CURLcode code)
              p->request_start = 0;
          MP_WARN(p, "%s, retrying (#%d) from %" PRIu64 "\n",
                  curl_easy_strerror(code), p->retry_count, p->request_start);
@@ -200,8 +210,8 @@ index 4371716..1d297fb 100644
      }
  
      if (!aborted)
-@@ -1085,6 +1173,13 @@ static int curl_open(stream_t *s, const struct stream_open_args *args)
-             p->request_start = oa->offset;
+@@ -1296,6 +1386,13 @@ static int curl_open(stream_t *s, const struct stream_open_args *args)
+         }
          if (oa->end_offset > 0)
              p->request_end = oa->end_offset;
 +        if (oa->reconnect.set) {
@@ -214,8 +224,8 @@ index 4371716..1d297fb 100644
      }
  
      mp_mutex_init(&p->mtx);
-@@ -1272,6 +1367,11 @@ static int open_curl_transport(struct demuxer *demuxer, AVIOContext **pb_out,
-     mp_require(demuxer->global && demuxer->global->curl);
+@@ -1491,6 +1588,11 @@ static int open_curl_transport(struct demuxer *demuxer, AVIOContext **pb_out,
+         return AVERROR(ENOSYS);
  
      struct curl_open_args oa = {0};
 +    if (cs->proto == MP_CURL_PROTO_HTTP) {
@@ -226,7 +236,7 @@ index 4371716..1d297fb 100644
      if (options && *options) {
          AVDictionaryEntry *e;
          // lavf's http demuxer exposes initial/final byte offsets as AVOptions
-@@ -1338,6 +1438,12 @@ static int open_curl_transport(struct demuxer *demuxer, AVIOContext **pb_out,
+@@ -1557,6 +1659,12 @@ static int open_curl_transport(struct demuxer *demuxer, AVIOContext **pb_out,
  
      *pb_out = pb;
      *cookie_out = c;

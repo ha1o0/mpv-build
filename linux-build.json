@@ -1,6 +1,9 @@
 {
+  "mpv_repository": "file:///Users/smile/workspace/bota-worktrees/mpv042-bc1d667a/mpv/core",
+  "mpv_ref": "fe3a1d842ea14e3b2e0ec9334421b19d5ede655a",
+  "libass_ref": "92538c39aa9cd9b5dd9a81d67e0bb7f96505cf99",
   "ffmpeg_ref": "f1126f23380c805b4b8fd69351d189aeac8b892b",
-  "libplacebo_ref": "v7.360.1",
+  "libplacebo_ref": "275f7dea27924cdd34ab2e6c20e448b6bc4fab65",
   "curl": {
     "version": "8.23.0",
     "url": "https://curl.se/download/curl-8.23.0.tar.gz",
@@ -15,7 +18,6 @@
       "packages/mpv-0001-curl-honor-explicit-proxy-routing.patch",
       "packages/mpv-0002-curl-preserve-network-policy.patch",
       "packages/mpv-0003-curl-compatible-lavf-defaults.patch",
-      "packages/mpv-0004-curl-fix-initial-stream-position.patch",
       "packages/mpv-0005-curl-inherit-lavf-reconnect-policy.patch"
     ]
   }

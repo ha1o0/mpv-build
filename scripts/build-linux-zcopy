@@ -5,7 +5,8 @@ cd -- "$(dirname -- "$0")/.."
 BUILD_ROOT=$PWD
 JOBS=${JOBS:-$(nproc)}
 python3 -B -m unittest discover -s tests -p test_linux_build.py -v
-python3 scripts/linux_build.py configure --mpv-ref "${MPV_REF:-zcopy}"
+export MPV_REPOSITORY=${MPV_REPOSITORY:-$(python3 -c 'import json; print(json.load(open("linux-build.json"))["mpv_repository"])')}
+python3 scripts/linux_build.py configure --mpv-ref "${MPV_REF:-}"
 # Use one source-update phase. The generic rebuild command would fetch again after
 # patching and cleaning would remove the freshly built curl installation.
 MPV_BUILD_FETCH_FIXED_REFS=1 ./update --skip-selfupdate

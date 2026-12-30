@@ -89,6 +89,7 @@ def configure(root, mpv_ref):
     config.mkdir(exist_ok=True)
     (config / 'branch-mpv').write_text('@' + mpv_ref + '\n', encoding='utf8')
     (config / 'branch-ffmpeg').write_text('@' + configuration()['ffmpeg_ref'] + '\n', encoding='utf8')
+    (config / 'branch-libass').write_text('@' + configuration()['libass_ref'] + '\n', encoding='utf8')
     (config / 'branch-libplacebo').write_text('@' + configuration()['libplacebo_ref'] + '\n', encoding='utf8')
     # Preserve the existing codecs/encoders and FFmpeg Vulkan setting. The
     # required native rendering path is enabled separately in mpv/libplacebo.
@@ -102,9 +103,11 @@ def configure(root, mpv_ref):
 
 
 def patch_sources(root):
-    actual = run(['git', 'rev-parse', 'HEAD'], root / 'ffmpeg').stdout.strip()
-    if actual != configuration()['ffmpeg_ref']:
-        raise ValueError('FFmpeg source differs from the pinned MP4 patch target: ' + actual)
+    pins = configuration()
+    for component in ('ffmpeg', 'mpv', 'libass', 'libplacebo'):
+        actual = run(['git', 'rev-parse', 'HEAD'], root / component).stdout.strip()
+        if actual != pins[component + '_ref']:
+            raise ValueError(f'{component} source differs from the pinned revision: {actual}')
     required = ('demuxer-lavf-mp4-read-strategy',)
     lavf = (root / 'mpv/demux/demux_lavf.c').read_text(encoding='utf8')
     mkv = (root / 'mpv/demux/demux_mkv.c').read_text(encoding='utf8')
@@ -141,6 +144,14 @@ def verify_link(root):
     print('Verified Meson uses shared curl without static private dependencies.')
 
 
+def render_header_sha(root):
+    data = (root / 'mpv/include/mpv/render.h').read_bytes()
+    for key, value in [('D3D11_INIT_PARAMS', 21), ('D3D11_FBO', 22), ('BACKEND', 23)]:
+        if not re.search(rf'\bMPV_RENDER_PARAM_{key}\s*=\s*{value}\b', data.decode()):
+            raise ValueError('Incompatible render parameter: ' + key)
+    return hashlib.sha256(data).hexdigest()
+
+
 def verify(root):
     binary = root / 'mpv/build/mpv'
     common = [str(binary), '--no-config', '--load-scripts=no']
@@ -154,9 +165,7 @@ def verify(root):
     outputs = run(common + ['--vo=help'])
     if 'gpu-next' not in outputs.stdout + outputs.stderr:
         raise ValueError('Built mpv lacks gpu-next')
-    header = (root / 'mpv/include/mpv/render.h').read_text(encoding='utf8')
-    if 'MPV_RENDER_PARAM_BACKEND = 21' not in header:
-        raise ValueError('Custom gpu-next Render API ABI is missing')
+    header_sha = render_header_sha(root)
     help_mov = run([str(root / 'ffmpeg_build/ffmpeg'), '-hide_banner', '-h', 'demuxer=mov'])
     for option in ('interleave_strategy', 'interleave_preload_duration', 'interleave_preload_max_bytes'):
         if option not in help_mov.stdout + help_mov.stderr:
@@ -179,6 +188,13 @@ def verify(root):
                 raise RuntimeError('Cannot set verification option: ' + key)
         if lib.mpv_initialize(handle) < 0:
             raise RuntimeError('mpv_initialize failed')
+        pointer = lib.mpv_get_property_string(handle, b'floe-render-backend-param')
+        try:
+            if not pointer or C.string_at(pointer) != b'23':
+                raise ValueError('libmpv does not advertise backend parameter 23')
+        finally:
+            if pointer:
+                lib.mpv_free(pointer)
         for name, expected in (('curl-enabled', 'yes'), ('demuxer-lavf-mp4-read-strategy', 'auto'),
                                ('demuxer-mkv-skip-tags', 'no'), ('demuxer-mkv-defer-cues', 'no')):
             pointer = lib.mpv_get_property_string(handle, ('options/' + name).encode())
@@ -194,7 +210,7 @@ def verify(root):
         lib.mpv_terminate_destroy(handle)
     result = {'mpv': run(common + ['--version']).stdout, 'defaults': defaults,
               'libmpv_sha256': hashlib.sha256((root / 'mpv/build/libmpv.so').read_bytes()).hexdigest(),
-              'required_options': required, 'render_backend_abi': 21}
+              'required_options': required, 'render_backend_abi': 23, 'render_header_sha256': header_sha}
     target = root / 'build-linux-validation'
     target.mkdir(exist_ok=True)
     (target / 'features.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf8')
@@ -207,12 +223,19 @@ def provenance(root, destination):
     actual = hashlib.sha256((root / 'mpv/build/libmpv.so').read_bytes()).hexdigest()
     if actual != result.get('libmpv_sha256'):
         raise ValueError('The library changed after validation; rerun verification before packaging')
+    header_sha = render_header_sha(root)
+    if result.get('render_backend_abi') != 23 or result.get('render_header_sha256') != header_sha:
+        raise ValueError('The render header changed after validation')
+    packed = hashlib.sha256((destination / 'lib/libmpv.so.2').read_bytes()).hexdigest()
+    shutil.copytree(root / 'mpv/include/mpv', destination / 'include/mpv')
     shutil.copy2(root / 'linux-build.json', destination)
     shutil.copy2(features, destination)
     license_dir = root / 'build_libs/share/licenses/curl'
     shutil.copytree(license_dir, destination / 'licenses/curl', dirs_exist_ok=True)
     with (destination / 'manifest.txt').open('a', encoding='utf8') as manifest:
         manifest.write('validated_libmpv_sha256=' + actual + '\n')
+        manifest.write('packaged_libmpv_sha256=' + packed + '\n')
+        manifest.write('render_header_sha256=' + header_sha + '\n')
         manifest.write('curl=' + configuration()['curl']['version'] + '\n')
         for patches in configuration()['patches'].values():
             for relative in patches:
@@ -224,12 +247,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('configure', 'patch', 'verify-link', 'verify', 'provenance'))
     parser.add_argument('--root', type=Path, default=ROOT)
-    parser.add_argument('--mpv-ref', default='zcopy')
+    parser.add_argument('--mpv-ref')
     parser.add_argument('--package-root', type=Path)
     args = parser.parse_args()
     root = args.root.resolve()
     if args.action == 'configure':
-        configure(root, args.mpv_ref)
+        pinned = configuration()['mpv_ref']
+        if args.mpv_ref and args.mpv_ref != pinned:
+            parser.error('This local recipe requires its pinned mpv commit')
+        configure(root, pinned)
     elif args.action == 'patch':
         patch_sources(root)
     elif args.action == 'verify-link':

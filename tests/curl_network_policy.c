@@ -38,6 +38,21 @@ static bool bstr_startswith0(bstr s, const char *prefix)
     size_t n = strlen(prefix);
     return s.len >= n && !memcmp(s.start, prefix, n);
 }
+static bool bstr_eatstart0(bstr *s, const char *prefix)
+{
+    if (!bstr_startswith0(*s, prefix)) return false;
+    s->start += strlen(prefix);
+    s->len -= strlen(prefix);
+    return true;
+}
+static bstr bstr_lstrip(bstr s)
+{
+    while (s.len && (*s.start == ' ' || *s.start == '\t')) {
+        s.start++;
+        s.len--;
+    }
+    return s;
+}
 static bool bstr_equals0(bstr s, const char *text)
 {
     return s.len == strlen(text) && !memcmp(s.start, text, s.len);
@@ -95,6 +110,8 @@ static void mp_icy_process(void *icy, const char *data, size_t len,
     write(ctx, data, len);
 }
 
+#define mp_dispatch_interrupt(queue) ((void)(queue))
+#define mp_parse_content_disposition(parent, stream, line) NULL
 #include "policy_types.inc"
 static void start_request_native(struct priv *p);
 static void start_request(struct priv *p)

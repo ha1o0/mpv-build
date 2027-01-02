@@ -1,5 +1,5 @@
 {
-  "mpv_repository": "file:///Users/smile/workspace/bota-worktrees/mpv042-bc1d667a/mpv/core",
+  "mpv_repository": "https://github.com/ha1o0/mpv.git",
   "mpv_ref": "fe3a1d842ea14e3b2e0ec9334421b19d5ede655a",
   "libass_ref": "92538c39aa9cd9b5dd9a81d67e0bb7f96505cf99",
   "ffmpeg_ref": "f1126f23380c805b4b8fd69351d189aeac8b892b",
